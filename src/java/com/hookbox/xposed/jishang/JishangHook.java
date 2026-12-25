@@ -6,8 +6,6 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Base64;
 
 import java.io.ByteArrayOutputStream;
@@ -173,7 +171,9 @@ public final class JishangHook {
             XposedBridge.log(TAG + ": hook setup failed: " + t);
         }
 
-        // 支付宝主进程启动后 6s，跑当日兑换（幂等：今天已处理完的码不再请求）
+        // 支付宝主进程启动后 6s，跑当日兑换（幂等：今天已处理完的码不再请求）。
+        // 注意：不能用 Handler(Looper.getMainLooper()).postDelayed —— 实测启动时主线程
+        // 繁忙，回调被拖到 4 分钟后才执行（2026-12-26 00:01:43 → 00:05:59）。改后台线程 sleep。
         try {
         XposedBridge.hookAllMethods(Application.class, "onCreate", new XC_MethodHook() {
             @Override
@@ -182,30 +182,27 @@ public final class JishangHook {
                 APP_CTX = ctx;
                 loadSessionCache(ctx);
                 XposedBridge.log(TAG + ": app onCreate, schedule daily job");
-                    new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (JOB_RUNNING) {
-                                XposedBridge.log(TAG + ": daily job already running");
-                                return;
-                            }
-                            JOB_RUNNING = true;
-                            Thread t = new Thread(new Runnable() {
-                                @Override
-                                public void run() {
-                                    try {
-                                        dailyJob(ctx);
-                                    } finally {
-                                        JOB_RUNNING = false;
-                                    }
-                                }
-                            }, "JishangDaily");
-                            t.setDaemon(true);
-                            t.start();
-                        }
-                    }, 6000);
+                if (JOB_RUNNING) {
+                    XposedBridge.log(TAG + ": daily job already running");
+                    return;
                 }
-            });
+                JOB_RUNNING = true;
+                Thread t = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            Thread.sleep(6000);
+                            dailyJob(ctx);
+                        } catch (InterruptedException ignored) {
+                        } finally {
+                            JOB_RUNNING = false;
+                        }
+                    }
+                }, "JishangDaily");
+                t.setDaemon(true);
+                t.start();
+            }
+        });
             XposedBridge.log(TAG + ": hooked Application.onCreate");
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": Application hook failed: " + t);
