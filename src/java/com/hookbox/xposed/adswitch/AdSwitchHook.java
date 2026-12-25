@@ -1,9 +1,8 @@
-package io.github.hsh798.adswitch;
+package com.hookbox.xposed.adswitch;
 
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
@@ -32,9 +31,9 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *
  * <p>只固定开关本身的判定与显示，不注入、不修改任何广告 SDK 的类与方法。
  */
-public final class AdSwitchHook implements IXposedHookLoadPackage {
+public final class AdSwitchHook {
 
-    private static final String TAG = "Hsh798AdSwitch";
+    private static final String TAG = "AdSwitchHook";
 
     private static final String TARGET_PACKAGE = "com.cloudora.android";
 
@@ -51,12 +50,14 @@ public final class AdSwitchHook implements IXposedHookLoadPackage {
     private static final String CLASS_SETTING_ACTIVITY =
             "com.ilife.module.me.view.activity.setting.RecommendSettingActivity";
 
+    private AdSwitchHook() {}
+
     /** 防止同一 ClassLoader 被重复安装（某些框架会多次回调）。 */
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
 
-    @Override
-    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!TARGET_PACKAGE.equals(lpparam.packageName)) {
+    /** 由统一入口按 packageName 路由调用；仅处理惠生活798。 */
+    public static void install(XC_LoadPackage.LoadPackageParam lpparam) {
+        if (lpparam == null || !TARGET_PACKAGE.equals(lpparam.packageName)) {
             return;
         }
         if (!INSTALLED.compareAndSet(false, true)) {
@@ -88,7 +89,7 @@ public final class AdSwitchHook implements IXposedHookLoadPackage {
     }
 
     /** 版本不一致时提示，但仍继续尝试（混淆名通常跨小版本稳定）。 */
-    private void warnIfVersionMismatch(XC_LoadPackage.LoadPackageParam lpparam) {
+    private static void warnIfVersionMismatch(XC_LoadPackage.LoadPackageParam lpparam) {
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
             Object app = XposedHelpers.callStaticMethod(at, "currentApplication");
@@ -113,7 +114,7 @@ public final class AdSwitchHook implements IXposedHookLoadPackage {
      *
      * <p>返回 false 等价于「用户刚刚关闭了开关」，所有 isShowAd() 都会得到 false。
      */
-    private boolean hookShouldRecommend(ClassLoader cl, boolean verbose) {
+    private static boolean hookShouldRecommend(ClassLoader cl, boolean verbose) {
         try {
             Method m = findNoArgMethod(CLASS_AD_MANAGER, cl, "shouldRecommend", boolean.class);
             XposedBridge.hookMethod(m, new XC_MethodHook() {
@@ -134,7 +135,7 @@ public final class AdSwitchHook implements IXposedHookLoadPackage {
      * checkAdConfig() 是「14 天后自动恢复」的执行者：把开关改回 true 并清零时间戳。
      * 置空以阻断周期性的状态篡改。
      */
-    private boolean hookCheckAdConfig(ClassLoader cl, boolean verbose) {
+    private static boolean hookCheckAdConfig(ClassLoader cl, boolean verbose) {
         try {
             Method m = findNoArgMethod(CLASS_AD_MANAGER, cl, "checkAdConfig", void.class);
             XposedBridge.hookMethod(m, new XC_MethodHook() {
@@ -161,7 +162,7 @@ public final class AdSwitchHook implements IXposedHookLoadPackage {
      * <p>注意：只拦 i0（开关），不拦 j0（时间戳）。时间戳保持应用写入的真实时间，
      * 这样即使 shouldRecommend() 的 hook 失效，天数判定也不会立刻放行广告。
      */
-    private boolean hookPreferenceWrite(ClassLoader cl, boolean verbose) {
+    private static boolean hookPreferenceWrite(ClassLoader cl, boolean verbose) {
         try {
             Class<?> cls = XposedHelpers.findClass(CLASS_PREFS, cl);
             XposedHelpers.findAndHookMethod(cls, "i0", boolean.class, new XC_MethodHook() {
@@ -184,7 +185,7 @@ public final class AdSwitchHook implements IXposedHookLoadPackage {
      * <p>入参来自 {@code !shouldRecommend()}，用户点击时会传 true 而显示为「开启」。
      * 这里固定传 false，让界面与判定结果、落盘状态保持一致。
      */
-    private boolean hookSwitchRender(ClassLoader cl, boolean verbose) {
+    private static boolean hookSwitchRender(ClassLoader cl, boolean verbose) {
         try {
             Class<?> cls = XposedHelpers.findClass(CLASS_SETTING_ACTIVITY, cl);
             XposedHelpers.findAndHookMethod(cls, "K", boolean.class, new XC_MethodHook() {
