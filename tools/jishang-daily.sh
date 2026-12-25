@@ -3,7 +3,7 @@
 #
 # 作用：每天 00:00（本地时间）用 root 身份 `am start` 的 deeplink 直达极赏星球小程序；
 # 小程序请求链会带出 session 头（authorization/cookie/miniwua），
-# LSPosed 模块（com.jishang.lsposed）的 Application.onCreate hook 自动抓头并跑当天兑换。
+# LSPosed 模块（com.hookbox.xposed）的 Application.onCreate hook 自动抓头并跑当天兑换。
 #
 # 安装位置：/data/adb/service.d/jishang-daily.sh（chmod 755）
 # 卸载：`adb shell su 0 rm -f /data/adb/service.d/jishang-daily.sh`
