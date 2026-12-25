@@ -215,12 +215,12 @@ public final class JishangHook {
         if (k == null) return;
         String kl = k.toLowerCase(Locale.US);
         if (!(kl.contains("miniwua") || kl.contains("x-bs") || kl.contains("authorization")
-                || kl.contains("cookie") || kl.contains("spanner"))) {
+                || kl.contains("cookie"))) {
             return;
         }
         String val = v == null ? "" : v;
-        // 与 refresh_session.py 相同的有效性过滤：authorization 必须是 x-sid 令牌；
-        // cookie 必须含 ALIPAYJSESSIONID（否则会被无关请求的 authorization/cookie 覆盖）。
+        // 有效性过滤：authorization 必须是 x-sid 令牌；cookie 必须含 ALIPAYJSESSIONID
+        // （否则会被无关请求的 authorization/cookie 覆盖）。
         if ("authorization".equals(kl) && !val.startsWith("x-sid ")) return;
         if ("cookie".equals(kl) && !val.contains("ALIPAYJSESSIONID")) return;
         String sha = sha8(val);
@@ -239,8 +239,8 @@ public final class JishangHook {
 
     private static boolean sessionReady() {
         synchronized (JishangHook.class) {
-            // 四头都必须齐：实测缺 cookie 时请求会被服务端判 BLOCKED（暂不符合领取条件）。
-            // 冷启动由 deeplink 直达极赏星球带出 cookie；x-bs-apt 缺时由持久化缓存补齐。
+            // 四头都必须齐（authorization / x-bs-apt / miniwua / cookie）：
+            // cookie 由 deeplink 直达极赏星球带出；x-bs-apt 缺时由持久化缓存补齐。
             return SEEN.get("authorization") != null && SEEN.get("x-bs-apt") != null
                     && SEEN.get("miniwua") != null && SEEN.get("cookie") != null;
         }
@@ -315,7 +315,7 @@ public final class JishangHook {
                 return;
             }
 
-            // 等会话头（P1 捕获）
+            // 等会话头捕获就绪（最多 25s）
             long wait = System.currentTimeMillis();
             while (!sessionReady() && System.currentTimeMillis() - wait < 25000) {
                 try { Thread.sleep(500); } catch (InterruptedException ignored) {}
@@ -406,7 +406,7 @@ public final class JishangHook {
         return sb.toString();
     }
 
-    /** 与 Rust store::classify 等价的分类。 */
+    /** 把兑换响应归类为 SUCCESS / ALREADY_TODAY / BLOCKED / INVALID_CODE / BUSY / EMPTY / UNKNOWN。 */
     private static String[] classify(String resp) {
         try {
             org.json.JSONObject outer = new org.json.JSONObject(resp);

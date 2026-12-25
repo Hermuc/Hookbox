@@ -1,9 +1,10 @@
 #!/system/bin/sh
 # 极赏星球每日自动兑换 - 定时拉起器（KernelSU / Magisk 开机脚本）
 #
-# 作用：每天 00:00（本地时间）用 root 身份 `am start` 的 deeplink 直达极赏星球小程序；
-# 小程序请求链会带出 session 头（authorization/cookie/miniwua），
-# LSPosed 模块（com.hookbox.xposed）的 Application.onCreate hook 自动抓头并跑当天兑换。
+# 作用：每天 00:00（本地时间）用 root 身份两步 `am start`：
+#   1) 支付宝首页（请求带 x-bs-apt / authorization / miniwua）
+#   2) deeplink 直达极赏星球小程序（请求带 cookie / ALIPAYJSESSIONID）
+# 四头齐后，LSPosed 模块（com.hookbox.xposed）的 Application.onCreate hook 自动跑当天兑换。
 #
 # 安装位置：/data/adb/service.d/jishang-daily.sh（chmod 755）
 # 卸载：`adb shell su 0 rm -f /data/adb/service.d/jishang-daily.sh`
@@ -11,7 +12,6 @@
 
 LOGF=/data/local/tmp/jishang-daily.log
 DEEPLINK='alipays://platformapi/startapp?appId=2021005184680168'
-LOCK=/data/local/tmp/jishang-daily.lock
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOGF"; }
 
