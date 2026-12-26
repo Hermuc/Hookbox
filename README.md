@@ -25,7 +25,10 @@
 
 ## GUI（Hookbox 仪表盘）
 
-装好模块后桌面出现图标「Hookbox」（`ui.DashboardActivity`，纯代码绘制、无 res/XML），浅色仪表盘风格：
+装好模块后桌面出现图标「Hookbox」（`ui.DashboardActivity`，纯代码绘制、无 res/XML），浅色极简 + 极光背景 + 玻璃质感风格：
+
+- **视觉**：极光渐变背景（仅顶部/左侧淡光，页面下方无荧光）；半透明玻璃卡片（白色高光渐变边 + 冷色投影）；**状态卡蓝圆播放按钮为纯蓝 `#2B8FFE`、无描边，下方带很淡的淡蓝柔光（按参考图像素校准）**；状态卡左灰斑为模糊 blob；波浪进度条加密加粗并带蓝光，轨道右端带蓝点。
+- **液态玻璃底栏**：移植并改编自开源库 [GJR787878/GlassButtons](https://github.com/GJR787878/GlassButtons)（Apache-2.0）的 `:glassbutton` 纯 Java `GlassLiquidNavBar`（位于 `ui/liquid/`，附 `LICENSE-APACHE`）：滑动选中胶囊、拖动指示器带橡皮筋与吸附、图标/文字颜色过渡、选中放大；API 31+ 采样背后内容做真模糊 + 提饱和，API 33+ 再叠 AGSL 折射，低版本渐变玻璃兜底；已做浅色主题适配并移除原库的顶部反光/内阴影/侧壁/发光等拟物元素（无投影），选中项为淡蓝胶囊。
 
 - **仪表盘**：状态（未运行 / 待命 / 今日已完成）、今日成功 `N / 总数`、蓝色圆形按钮立即兑换、作用域/会话、兑换统计两列灰块、配置卡（波浪进度条 + 成功率）、定时卡；
 - **兑换码**：17 个码的当前状态（成功 / 今日已领 / 无效码 / 未通过 …）与失败说明；
@@ -50,6 +53,11 @@ src/java/com/hookbox/xposed/HookEntry.java              # 统一入口（按 pac
 src/java/com/hookbox/xposed/jishang/JishangHook.java    # 极赏星球自动兑换 + 广播命令通道
 src/java/com/hookbox/xposed/adswitch/AdSwitchHook.java  # 惠生活798 去广告
 src/java/com/hookbox/xposed/ui/DashboardActivity.java   # 桌面图标「Hookbox」仪表盘 GUI
+src/java/com/hookbox/xposed/ui/GlassDrawable.java        # 玻璃面板背景（渐变填充/高光边）
+src/java/com/hookbox/xposed/ui/GlowDrawable.java         # 径向光晕（蓝圆柔光）
+src/java/com/hookbox/xposed/ui/BlobDrawable.java         # 模糊灰斑
+src/java/com/hookbox/xposed/ui/AuroraBackgroundView.java # 极光背景（顶部/左侧）
+src/java/com/hookbox/xposed/ui/liquid/                    # 液态玻璃底栏（GlassLiquidNavBar 等，Apache-2.0）
 tools/build.sh                                          # 手工构建脚本
 tools/jishang-daily.sh                                  # 极赏星球定时拉起（KernelSU service.d）
 libs/xposed-api-82.jar

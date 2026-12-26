@@ -4,18 +4,23 @@ import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -28,8 +33,12 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.hookbox.xposed.ui.liquid.GlassButtonStyle;
+import com.hookbox.xposed.ui.liquid.GlassLiquidNavBar;
+import com.hookbox.xposed.ui.liquid.GlassNavBar;
+
 /**
- * Hookbox 仪表盘（仿浅色极简卡片风）。
+ * Hookbox 仪表盘（浅色极简 + 极光背景 + 玻璃面板 + 蓝圈荧光 / 底栏毛玻璃）。
  *
  * <p>纯代码构建界面（无 res/XML）；数据来自支付宝进程里的模块广播通道：
  * {@code com.hookbox.xposed.CMD} + {@code cmd=query|redeem} 经有序广播回传结果。
@@ -37,15 +46,13 @@ import org.json.JSONObject;
  */
 public class DashboardActivity extends Activity {
 
-    // ---- 配色（对照参考截图：浅灰底 + 纯白卡片 + 主蓝 + 灰色骨架块）----
+    // ---- 配色（浅灰底 + 玻璃白卡 + 主蓝 + 冷色荧光）----
     private static final int C_PAGE = 0xFFF4F5F8;
-    private static final int C_CARD = 0xFFFFFFFF;
     private static final int C_INK = 0xFF1C1C1E;
     private static final int C_SUB = 0xFF8E8E93;
     private static final int C_TRACK = 0xFFF1F2F5;
     private static final int C_BLUE = 0xFF1E88F7;
     private static final int C_BLUE_SOFT = 0xFFE8F1FD;
-    private static final int C_BORDER = 0xFFE9EAEE;
     private static final int C_GREEN = 0xFF1F9D4C;
     private static final int C_GREEN_SOFT = 0xFFE7F7EC;
     private static final int C_RED = 0xFFD93025;
@@ -70,10 +77,10 @@ public class DashboardActivity extends Activity {
     private boolean connected;
 
     private TextView headerTitle;
+    private FrameLayout root;
     private FrameLayout host;
-    private final LinearLayout[] navItems = new LinearLayout[4];
-    private final IconView[] navIcons = new IconView[4];
-    private final TextView[] navTexts = new TextView[4];
+    /** 液态玻璃底栏（移植自 GJR787878/GlassButtons，Apache-2.0）。 */
+    private GlassLiquidNavBar nav;
     private int tab;
 
     @Override
@@ -100,8 +107,7 @@ public class DashboardActivity extends Activity {
     // ===================== 骨架（标题栏 / 页面容器 / 底部导航） =====================
 
     private void buildChrome() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        root = new FrameLayout(this);
         root.setBackgroundColor(C_PAGE);
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
@@ -116,16 +122,23 @@ public class DashboardActivity extends Activity {
             }
         });
 
-        // 标题栏：大标题 + 右侧圆形铅笔按钮（刷新）
+        // 极光背景（供玻璃卡片/底栏透出）
+        root.addView(new AuroraBackgroundView(this), new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        // 内容层：标题栏 + 页面容器
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(22), dp(14), dp(22), dp(8));
-        headerTitle = text("仪表盘", 28, C_INK, true);
+        headerTitle = text("仪表盘", 30, C_INK, true);
         header.addView(headerTitle, new LinearLayout.LayoutParams(0, WRAP, 1));
 
         FrameLayout edit = new FrameLayout(this);
-        edit.setBackground(round(C_CARD, 22, C_BORDER));
+        setGlass(edit, 23, new int[]{0xF2FFFFFF, 0xE0FFFFFF},
+                new int[]{0xFFFFFFFF, 0x99FFFFFF}, 1.2f, 2.5f);
         edit.addView(new IconView(this, IconView.PENCIL, C_INK), centered(dp(22), dp(22)));
         edit.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -133,58 +146,82 @@ public class DashboardActivity extends Activity {
                 query();
             }
         });
-        header.addView(edit, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        root.addView(header);
+        header.addView(edit, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        content.addView(header);
 
-        // 页面容器
         host = new FrameLayout(this);
-        root.addView(host, new LinearLayout.LayoutParams(MATCH, 0, 1));
+        content.addView(host, new LinearLayout.LayoutParams(MATCH, 0, 1));
+        root.addView(content, new FrameLayout.LayoutParams(MATCH, MATCH));
 
-        // 底部胶囊导航
-        LinearLayout navWrap = new LinearLayout(this);
-        navWrap.setPadding(dp(14), dp(4), dp(14), dp(12));
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackground(round(C_CARD, 30, C_BORDER));
-        bar.setPadding(dp(8), dp(8), dp(8), dp(8));
-        navWrap.addView(bar, new LinearLayout.LayoutParams(MATCH, WRAP));
+        // 液态玻璃底栏（复用 GlassButtons :glassbutton 的 GlassLiquidNavBar，Apache-2.0）
+        GlassButtonStyle.setAccentColor(C_BLUE);
+        GlassButtonStyle.setUnselectedColor(0xFF3A3A3C);
+        GlassButtonStyle.setSelectedBgColor(0x33E8F1FD);
+
+        nav = new GlassLiquidNavBar(this);
+        nav.setHeightDp(52f);
+        nav.setCornerRadius(26f);
+        nav.setLabelTextSize(10.5f);
+        nav.setIconSizeDp(21f);
+        nav.setIndicatorInsetDp(4f);
+        nav.setShadowElevationDp(0f);   // 不要浮起投影（避免拟物感）
+        nav.setBgGradient(new int[]{0xF0FFFFFF, 0xB8FFFFFF});
+        nav.setGlassTint(0x66FFFFFF);
+        nav.setBlurDp(16f);
+        nav.setBackdropSaturation(1.4f);
         for (int i = 0; i < 4; i++) {
-            final int idx = i;
-            LinearLayout item = new LinearLayout(this);
-            item.setOrientation(LinearLayout.VERTICAL);
-            item.setGravity(Gravity.CENTER);
-            IconView ic = new IconView(this, TAB_ICONS[i], C_SUB);
-            item.addView(ic, new LinearLayout.LayoutParams(dp(22), dp(22)));
-            TextView tv = text(TAB_LABELS[i], 11, C_SUB, false);
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-            tlp.topMargin = dp(3);
-            item.addView(tv, tlp);
-            item.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    switchTab(idx);
-                }
-            });
-            navItems[i] = item;
-            navIcons[i] = ic;
-            navTexts[i] = tv;
-            bar.addView(item, new LinearLayout.LayoutParams(0, dp(58), 1));
+            nav.addItem(tabIcon(TAB_ICONS[i]), TAB_LABELS[i]);
         }
-        root.addView(navWrap);
+        nav.setOnItemSelectedListener(new GlassNavBar.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(int index) {
+                applyTab(index);
+            }
+        });
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(MATCH, WRAP);
+        nlp.gravity = Gravity.BOTTOM;
+        nlp.leftMargin = dp(26);
+        nlp.rightMargin = dp(26);
+        nlp.bottomMargin = dp(10);
+        root.addView(nav, nlp);
+        nav.setBackdropSource(content);
 
         setContentView(root);
     }
 
+    /** 把 IconView 画成单色位图 Drawable，供 GlassNavBar 的 ImageView 着色使用。 */
+    private Drawable tabIcon(int kind) {
+        int sz = dp(24);
+        Bitmap bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888);
+        IconView iv = new IconView(this, kind, 0xFFFFFFFF, 0.14f);
+        int spec = View.MeasureSpec.makeMeasureSpec(sz, View.MeasureSpec.EXACTLY);
+        iv.measure(spec, spec);
+        iv.layout(0, 0, sz, sz);
+        iv.draw(new Canvas(bmp));
+        return new BitmapDrawable(getResources(), bmp);
+    }
+
+    /** 玻璃面板背景（半透明白渐变 + 白到冷蓝高光渐变边 + elevation 冷色投影）。 */
+    private void setGlass(View v, float radiusDp, int[] fill, int[] stroke, float strokeDp, float elevDp) {
+        v.setBackground(new GlassDrawable(dp(radiusDp), fill, stroke, dp(strokeDp)));
+        v.setElevation(dp(elevDp));
+        if (Build.VERSION.SDK_INT >= 28) {
+            v.setOutlineSpotShadowColor(0x1F5D7FB5);
+            v.setOutlineAmbientShadowColor(0x145D7FB5);
+        }
+    }
+
     private void switchTab(int t) {
+        if (nav != null && nav.getSelectedIndex() != t) {
+            nav.setSelected(t);   // 触发液态指示器滑动动画与监听 → applyTab(t)
+            return;
+        }
+        applyTab(t);
+    }
+
+    private void applyTab(int t) {
         tab = t;
         headerTitle.setText(TAB_LABELS[t]);
-        for (int i = 0; i < 4; i++) {
-            boolean sel = i == t;
-            int fg = sel ? C_BLUE : 0xFF3A3A3C;
-            navIcons[i].setIconColor(fg);
-            navTexts[i].setTextColor(fg);
-            navItems[i].setBackground(sel ? round(C_BLUE_SOFT, 26, 0) : null);
-        }
         render();
     }
 
@@ -207,22 +244,61 @@ public class DashboardActivity extends Activity {
                 break;
         }
         host.addView(page, new FrameLayout.LayoutParams(MATCH, MATCH));
+        if (nav != null) nav.refreshBackdrop();
     }
 
     // ===================== 页面：仪表盘 =====================
 
     private View pageDash() {
-        ScrollView sv = new ScrollView(this);
+        ScrollView sv = new NoOverScrollScrollView(this);
         sv.setVerticalScrollBarEnabled(false);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(4), dp(18), dp(20));
+        box.setPadding(dp(16), dp(0), dp(16), dp(0));
         sv.addView(box);
         box.addView(statusCard());
         box.addView(statsCard());
         box.addView(configCard());
         box.addView(timerCard());
+        // 内容装得下时不留底部空档（避免「明明看全了还能下滑」）；只在小屏/大字体时
+        // 预留底栏遮挡空间，并在内容超出时正常滚动。
+        sv.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                final int viewport = b - t;
+                if (viewport <= 0) return;
+                final int inset = dp(112);
+                int used = 0;
+                for (int i = 0; i < box.getChildCount(); i++) {
+                    View ch = box.getChildAt(i);
+                    used += ch.getHeight() + (ch.getLayoutParams() instanceof LinearLayout.LayoutParams
+                            ? ((LinearLayout.LayoutParams) ch.getLayoutParams()).bottomMargin : 0);
+                }
+                int want = used > viewport ? inset : 0;
+                if (box.getPaddingBottom() != want) {
+                    box.setPadding(box.getPaddingLeft(), box.getPaddingTop(),
+                            box.getPaddingRight(), want);
+                }
+            }
+        });
         return sv;
+    }
+
+    /** 内容未超出视口时不响应拖动（防止「看全了还能下滑」）。 */
+    private final class NoOverScrollScrollView extends ScrollView {
+        NoOverScrollScrollView(Context c) {
+            super(c);
+            setOverScrollMode(OVER_SCROLL_NEVER);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            View child = getChildCount() > 0 ? getChildAt(0) : null;
+            if (child != null && child.getHeight() <= getHeight()) {
+                return false;
+            }
+            return super.onTouchEvent(ev);
+        }
     }
 
     private View statusCard() {
@@ -248,39 +324,58 @@ public class DashboardActivity extends Activity {
         r2.setOrientation(LinearLayout.HORIZONTAL);
         r2.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        r2lp.topMargin = dp(16);
+        r2lp.topMargin = dp(10);
         card.addView(r2, r2lp);
 
         FrameLayout left = new FrameLayout(this);
-        left.setBackground(round(C_TRACK, 30, 0));
-        left.addView(new IconView(this, IconView.GLOBE, 0xFF6B6B70), centered(dp(26), dp(26)));
-        r2.addView(left, new LinearLayout.LayoutParams(dp(60), dp(60)));
+        left.setBackground(new BlobDrawable(0xFFEDEFF3, dp(5)));
+        left.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        left.addView(new IconView(this, IconView.GLOBE, 0xFF6B6B70), centered(dp(22), dp(22)));
+        r2.addView(left, new LinearLayout.LayoutParams(dp(54), dp(54)));
 
         LinearLayout mid = new LinearLayout(this);
         mid.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, WRAP, 1);
         mlp.leftMargin = dp(14);
         r2.addView(mid, mlp);
-        mid.addView(text("今日成功", 12, C_SUB, false));
-        mid.addView(text(isConnected() ? (success() + " / " + total()) : ("— / " + total()), 26, C_INK, true));
-        mid.addView(text(isConnected() ? ("已处理 " + done() + " 码") : "等待连接支付宝进程", 12, C_SUB, false));
+        mid.addView(text("今日成功", 11, C_SUB, false));
+        mid.addView(text(isConnected() ? (success() + " / " + total()) : ("— / " + total()), 23, C_INK, true));
+        mid.addView(text(isConnected() ? ("已处理 " + done() + " 码") : "等待连接支付宝进程", 11, C_SUB, false));
 
+        FrameLayout playWrap = new FrameLayout(this);
+        // 柔光（按参考图像素校准）：外框 120dp、圆半径 44dp、光半径 52.8dp。
+        // 层1 薄晕下移 3dp：下缘 55% → 侧面(0.835) 35% → 上缘(0.89) 16% → 3.5dp 外渐 0；
+        // 层2 向下拖尾下移 7dp：下缘 20% → 下方约 4dp 处 25% 峰值 → 约 13dp 外渐 0。
+        playWrap.setBackground(new LayerDrawable(new Drawable[]{
+                new GlowDrawable(
+                        new int[]{0x008CC8FF, 0x008CC8FF, 0x808CC8FF, 0x4D8CC8FF, 0x248CC8FF, 0x0D8CC8FF, 0x008CC8FF},
+                        new float[]{0f, 0.70f, 0.78f, 0.835f, 0.89f, 0.95f, 1f},
+                        dp(3), 0.88f),
+                new GlowDrawable(
+                        new int[]{0x008CC8FF, 0x008CC8FF, 0x2E8CC8FF, 0x388CC8FF, 0x2E8CC8FF, 0x128CC8FF, 0x008CC8FF, 0x008CC8FF},
+                        new float[]{0f, 0.60f, 0.70f, 0.776f, 0.852f, 0.928f, 0.985f, 1f},
+                        dp(7), 0.88f),
+        }));
         FrameLayout play = new FrameLayout(this);
-        play.setBackground(round(C_BLUE, 44, 0));
-        play.addView(new IconView(this, IconView.PLAY, 0xFFFFFFFF), centered(dp(32), dp(32)));
-        play.setOnClickListener(new View.OnClickListener() {
+        GradientDrawable pbg = new GradientDrawable();
+        pbg.setShape(GradientDrawable.OVAL);
+        pbg.setColor(0xFF2B8FFE);
+        play.setBackground(pbg);
+        play.addView(new IconView(this, IconView.PLAY, 0xFFFFFFFF), centered(dp(26), dp(26)));
+        playWrap.addView(play, centered(dp(74), dp(74)));
+        playWrap.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 sendRedeem();
             }
         });
-        r2.addView(play, new LinearLayout.LayoutParams(dp(88), dp(88)));
+        r2.addView(playWrap, new LinearLayout.LayoutParams(dp(104), dp(104)));
 
         // 两列：作用域 / 会话
         LinearLayout r3 = new LinearLayout(this);
         r3.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams r3lp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        r3lp.topMargin = dp(18);
+        r3lp.topMargin = dp(10);
         card.addView(r3, r3lp);
         r3.addView(col("作用域", "2 个应用"), new LinearLayout.LayoutParams(0, WRAP, 1));
         r3.addView(col("会话", isConnected() ? (ready() ? "就绪" : "等待抓头") : "—"),
@@ -294,7 +389,7 @@ public class DashboardActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        rlp.topMargin = dp(14);
+        rlp.topMargin = dp(10);
         card.addView(row, rlp);
 
         row.addView(statBlock(IconView.UP, "成功",
@@ -312,7 +407,7 @@ public class DashboardActivity extends Activity {
         LinearLayout b = new LinearLayout(this);
         b.setOrientation(LinearLayout.VERTICAL);
         b.setBackground(round(C_TRACK, 20, 0));
-        b.setPadding(dp(14), dp(14), dp(14), dp(14));
+        b.setPadding(dp(12), dp(10), dp(12), dp(10));
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -328,9 +423,9 @@ public class DashboardActivity extends Activity {
         valRow.setOrientation(LinearLayout.HORIZONTAL);
         valRow.setGravity(Gravity.BOTTOM);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        vlp.topMargin = dp(8);
+        vlp.topMargin = dp(4);
         b.addView(valRow, vlp);
-        valRow.addView(text(value, 30, C_INK, true));
+        valRow.addView(text(value, 25, C_INK, true));
         TextView unit = text(" 码", 12, C_SUB, false);
         valRow.addView(unit);
 
@@ -368,7 +463,7 @@ public class DashboardActivity extends Activity {
         LinearLayout r2 = new LinearLayout(this);
         r2.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        r2lp.topMargin = dp(14);
+        r2lp.topMargin = dp(8);
         card.addView(r2, r2lp);
         r2.addView(text("兑换码表", 13, C_SUB, false), new LinearLayout.LayoutParams(0, WRAP, 1));
         r2.addView(text("本地 · " + total() + " 码", 13, C_SUB, false));
@@ -380,13 +475,13 @@ public class DashboardActivity extends Activity {
         r3lp.topMargin = dp(4);
         card.addView(r3, r3lp);
         int pct = isConnected() && total() > 0 ? Math.round(100f * success() / total()) : 0;
-        r3.addView(text((isConnected() ? success() : 0) + "/" + total() + " 码", 24, C_INK, true),
+        r3.addView(text((isConnected() ? success() : 0) + "/" + total() + " 码", 22, C_INK, true),
                 new LinearLayout.LayoutParams(0, WRAP, 1));
         r3.addView(text("成功率 " + pct + "%", 14, C_SUB, false));
 
         WaveView wave = new WaveView(this, isConnected() && total() > 0 ? (float) success() / total() : 0f);
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(MATCH, dp(22));
-        wlp.topMargin = dp(10);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(MATCH, dp(20));
+        wlp.topMargin = dp(6);
         card.addView(wave, wlp);
 
         card.setOnClickListener(new View.OnClickListener() {
@@ -401,13 +496,12 @@ public class DashboardActivity extends Activity {
     private View timerCard() {
         LinearLayout card = card();
         card.addView(titleRow(IconView.CLOCK, "定时"));
-        TextView big = text("每日 00:00", 24, C_INK, true);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        blp.topMargin = dp(12);
-        card.addView(big, blp);
+        blp.topMargin = dp(6);
+        card.addView(text("每日 00:00", 22, C_INK, true), blp);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        slp.topMargin = dp(4);
-        card.addView(text("KernelSU service.d · 首页 → 极赏星球 deeplink", 12, C_SUB, false), slp);
+        slp.topMargin = dp(2);
+        card.addView(text("KernelSU service.d · 首页 → 极赏星球 deeplink", 11, C_SUB, false), slp);
         return card;
     }
 
@@ -418,7 +512,7 @@ public class DashboardActivity extends Activity {
         sv.setVerticalScrollBarEnabled(false);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(4), dp(18), dp(20));
+        box.setPadding(dp(18), dp(4), dp(18), dp(112));
         sv.addView(box);
         LinearLayout card = card();
         if (!isConnected()) {
@@ -464,7 +558,7 @@ public class DashboardActivity extends Activity {
         sv.setVerticalScrollBarEnabled(false);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(4), dp(18), dp(20));
+        box.setPadding(dp(18), dp(4), dp(18), dp(112));
         sv.addView(box);
 
         LinearLayout card = card();
@@ -505,7 +599,7 @@ public class DashboardActivity extends Activity {
         sv.setVerticalScrollBarEnabled(false);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(4), dp(18), dp(20));
+        box.setPadding(dp(18), dp(4), dp(18), dp(112));
         sv.addView(box);
 
         LinearLayout card = card();
@@ -558,7 +652,12 @@ public class DashboardActivity extends Activity {
     private TextView primaryButton(String label) {
         TextView b = text(label, 16, 0xFFFFFFFF, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(round(C_BLUE, 26, 0));
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, new int[]{0xFF3E9CFF, 0xFF1677EE});
+        bg.setCornerRadius(dp(26));
+        bg.setStroke(dp(1), 0x55FFFFFF);
+        b.setBackground(bg);
+        b.setElevation(dp(2));
         b.setPadding(dp(12), dp(15), dp(12), dp(15));
         b.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -572,7 +671,8 @@ public class DashboardActivity extends Activity {
     private TextView outlineButton(String label, View.OnClickListener l) {
         TextView b = text(label, 16, C_BLUE, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(round(C_CARD, 26, C_BORDER));
+        setGlass(b, 26, new int[]{0xF2FFFFFF, 0xDFFFFFFF},
+                new int[]{0xFFFFFFFF, 0x99FFFFFF}, 1.1f, 1.5f);
         b.setPadding(dp(12), dp(15), dp(12), dp(15));
         b.setOnClickListener(l);
         return b;
@@ -777,10 +877,11 @@ public class DashboardActivity extends Activity {
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(round(C_CARD, 28, C_BORDER));
-        c.setPadding(dp(20), dp(20), dp(20), dp(20));
+        setGlass(c, 28, new int[]{0xF5FFFFFF, 0xE0FFFFFF},
+                new int[]{0xFFFFFFFF, 0x80C7DBFF}, 1.2f, 3);
+        c.setPadding(dp(16), dp(14), dp(16), dp(14));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        lp.bottomMargin = dp(14);
+        lp.bottomMargin = dp(10);
         c.setLayoutParams(lp);
         return c;
     }
@@ -827,12 +928,18 @@ public class DashboardActivity extends Activity {
 
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int kind;
+        private final float strokeScale;
         private int color;
 
         IconView(Context c, int kind, int color) {
+            this(c, kind, color, 0.11f);
+        }
+
+        IconView(Context c, int kind, int color, float strokeScale) {
             super(c);
             this.kind = kind;
             this.color = color;
+            this.strokeScale = strokeScale;
         }
 
         void setIconColor(int color) {
@@ -848,7 +955,7 @@ public class DashboardActivity extends Activity {
             if (s <= 0) return;
             p.setColor(color);
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(s * 0.11f);
+            p.setStrokeWidth(s * strokeScale);
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeJoin(Paint.Join.ROUND);
             switch (kind) {
@@ -971,8 +1078,10 @@ public class DashboardActivity extends Activity {
 
     /** 波形进度条（蓝色波浪到完成比例，末端圆点，余段灰色）。 */
     static final class WaveView extends View {
-        private final Paint blue = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint grey = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint wave = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float progress;
 
         WaveView(Context c, float progress) {
@@ -986,29 +1095,40 @@ public class DashboardActivity extends Activity {
             float h = getHeight();
             if (w <= 0 || h <= 0) return;
             float cy = h / 2f;
-            float amp = h * 0.28f;
-            grey.setColor(0xFFE8E9ED);
-            grey.setStrokeWidth(h * 0.16f);
-            grey.setStrokeCap(Paint.Cap.ROUND);
-            c.drawLine(h * 0.3f, cy, w - h * 0.3f, cy, grey);
 
+            // 灰色轨道
+            track.setColor(0xFFE6E8EE);
+            track.setStrokeWidth(Math.max(h * 0.11f, 1f));
+            track.setStrokeCap(Paint.Cap.ROUND);
+            c.drawLine(0, cy, w, cy, track);
+
+            // 密集蓝波浪 + 蓝色外发光
             float px = progress * w;
-            blue.setColor(C_BLUE);
-            blue.setStyle(Paint.Style.STROKE);
-            blue.setStrokeWidth(h * 0.22f);
-            blue.setStrokeCap(Paint.Cap.ROUND);
-            if (px > 0) {
+            if (px > 1) {
                 Path path = new Path();
                 path.moveTo(0, cy);
-                for (float x = 1; x <= px; x += 2) {
-                    double y = cy + Math.sin(x / (h * 0.55)) * amp;
+                for (float x = 1.2f; x <= px; x += 1.2f) {
+                    double y = cy + Math.sin(x / (h * 0.16f)) * (h * 0.24f);
                     path.lineTo(x, (float) y);
                 }
-                c.drawPath(path, blue);
+                glow.setColor(0x551E88F7);
+                glow.setStyle(Paint.Style.STROKE);
+                glow.setStrokeWidth(h * 0.46f);
+                glow.setStrokeCap(Paint.Cap.ROUND);
+                glow.setStrokeJoin(Paint.Join.ROUND);
+                c.drawPath(path, glow);
+                wave.setColor(C_BLUE);
+                wave.setStyle(Paint.Style.STROKE);
+                wave.setStrokeWidth(h * 0.26f);
+                wave.setStrokeCap(Paint.Cap.ROUND);
+                wave.setStrokeJoin(Paint.Join.ROUND);
+                c.drawPath(path, wave);
             }
-            blue.setStyle(Paint.Style.FILL);
-            float dotX = Math.max(h * 0.3f, Math.min(w - h * 0.3f, px));
-            c.drawCircle(dotX, cy, h * 0.16f, blue);
+            // 参考图：轨道最右端的蓝点
+            if (progress < 0.999f) {
+                dot.setColor(C_BLUE);
+                c.drawCircle(w - h * 0.14f, cy, h * 0.13f, dot);
+            }
         }
     }
 }
