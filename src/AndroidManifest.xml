@@ -13,6 +13,17 @@
     <application
         android:label="Xposed 工具模块（极赏星球 + 惠生活798 去广告）"
         android:hasCode="true">
+
+        <activity
+            android:name=".ui.DashboardActivity"
+            android:label="Hookbox"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="本源模块含两个 hook：极赏星球每日自动兑换（支付宝）+ 永久关闭惠生活798 个性化信息展示（去广告）" />
         <meta-data android:name="xposedminversion" android:value="82" />

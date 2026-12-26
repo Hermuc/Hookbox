@@ -23,14 +23,33 @@
 - 惠生活798「设置 → 推荐管理 → 个性化信息展示」恒定显示为关闭，且不会再自行恢复；
 - 支付宝启动后，极赏星球当日未处理的兑换码会自动兑换并通知（极赏星球另需 KernelSU 定时脚本 `/data/adb/service.d/jishang-daily.sh`，见下）。
 
+## GUI（Hookbox 仪表盘）
+
+装好模块后桌面出现图标「Hookbox」（`ui.DashboardActivity`，纯代码绘制、无 res/XML），浅色仪表盘风格：
+
+- **仪表盘**：状态（未运行 / 待命 / 今日已完成）、今日成功 `N / 总数`、蓝色圆形按钮立即兑换、作用域/会话、兑换统计两列灰块、配置卡（波浪进度条 + 成功率）、定时卡；
+- **兑换码**：17 个码的当前状态（成功 / 今日已领 / 无效码 / 未通过 …）与失败说明；
+- **日志**：最近一次通知内容 + 数据通道说明；
+- **工具**：立即兑换 / 刷新状态 / 打开支付宝 + 模块信息。
+
+数据通道：GUI 发有序广播 `com.hookbox.xposed.CMD`（`setPackage("com.eg.android.AlipayGphone")`）：
+
+| `cmd` extra | 结果（`getResultCode()/getResultData()`） |
+|---|---|
+| `query`（默认） | `RESULT_OK` + 当日状态 JSON（`day/total/success/already/blocked/invalid/busy/empty/unknown/pending/running/ready/lastNotify/codes[]`），不含任何会话头原文 |
+| `redeem` | `RESULT_OK` + `{"ok":true}`（后台线程触发一次兑换）；若已在跑则 `RESULT_CANCELED` + `{"ok":false,"busy":true}` |
+
+支付宝未运行或模块未注入时广播无接收者，GUI 显示「未运行」。免 root、免文件共享。
+
 ## 目录结构
 
 ```
 src/AndroidManifest.xml
 src/assets/xposed_init                                  # 指向 com.hookbox.xposed.HookEntry
 src/java/com/hookbox/xposed/HookEntry.java              # 统一入口（按 packageName 路由）
-src/java/com/hookbox/xposed/jishang/JishangHook.java    # 极赏星球自动兑换
+src/java/com/hookbox/xposed/jishang/JishangHook.java    # 极赏星球自动兑换 + 广播命令通道
 src/java/com/hookbox/xposed/adswitch/AdSwitchHook.java  # 惠生活798 去广告
+src/java/com/hookbox/xposed/ui/DashboardActivity.java   # 桌面图标「Hookbox」仪表盘 GUI
 tools/build.sh                                          # 手工构建脚本
 tools/jishang-daily.sh                                  # 极赏星球定时拉起（KernelSU service.d）
 libs/xposed-api-82.jar

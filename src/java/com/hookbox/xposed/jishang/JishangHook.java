@@ -1,10 +1,14 @@
 package com.hookbox.xposed.jishang;
 
+import android.app.Activity;
 import android.app.Application;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.Build;
 import android.util.Base64;
 
@@ -30,6 +34,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -80,6 +87,12 @@ public final class JishangHook {
     /** 支付宝应用 context（用于读写 files/jishang 缓存）。 */
     private static volatile Context APP_CTX;
     private static volatile boolean CACHE_LOADED = false;
+
+    /** GUI 命令广播（有序广播回传结果，见 registerCmdReceiver）。 */
+    private static final String CMD_ACTION = "com.hookbox.xposed.CMD";
+    private static volatile boolean CMD_REGISTERED = false;
+    /** 最近一次通知标题/正文（GUI「日志」页展示用）。 */
+    private static volatile String LAST_NOTIFY = "";
 
     /** x-bs-apt 是稳定值（实测多次同 sha），deeplink 冷启动进程不一定带它，
      *  故抓到即落盘，冷启动时预载进 SEEN，避免 sessionReady 永远等不齐。 */
@@ -181,6 +194,7 @@ public final class JishangHook {
                 final Context ctx = (Application) param.thisObject;
                 APP_CTX = ctx;
                 loadSessionCache(ctx);
+                registerCmdReceiver(ctx);
                 XposedBridge.log(TAG + ": app onCreate, schedule daily job");
                 if (JOB_RUNNING) {
                     XposedBridge.log(TAG + ": daily job already running");
@@ -586,6 +600,7 @@ public final class JishangHook {
                     .setSmallIcon(android.R.drawable.stat_notify_chat)
                     .setAutoCancel(true)
                     .build();
+            LAST_NOTIFY = title + " | " + text;
             nm.notify(1001, n);
             XposedBridge.log(TAG + " notify posted: " + title + " | " + text);
         } catch (Throwable t) {
@@ -594,6 +609,137 @@ public final class JishangHook {
                 android.widget.Toast.makeText(ctx, title + "：" + text, android.widget.Toast.LENGTH_LONG).show();
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    // ===================== GUI 只读访问器 =====================
+
+    /** 固定兑换码表（GUI「兑换码」页用）。 */
+    public static String[] codes() {
+        return CODES.clone();
+    }
+
+    /** 读取某日状态文件的行（code\tstate\tprize\tdesc）；文件不存在返回空列表。 */
+    public static List<String> stateLines(Context ctx, String day) {
+        return readLines(stateFile(ctx, day));
+    }
+
+    /**
+     * GUI 命令通道（跨进程有序广播，免 root / 免文件共享）：
+     * <ul>
+     *   <li>{@code cmd=query} → 结果数据为当日状态 JSON（{@link #statusJson(Context)}）</li>
+     *   <li>{@code cmd=redeem} → 后台触发一次 {@link #dailyJob(Context)}，结果 {"ok":true} 或 {"ok":false,"busy":true}</li>
+     * </ul>
+     * 接收器在支付宝主进程里动态注册（RECEIVER_EXPORTED），只接受显式发往支付宝包名的广播。
+     */
+    private static void registerCmdReceiver(final Context ctx) {
+        if (CMD_REGISTERED) return;
+        synchronized (JishangHook.class) {
+            if (CMD_REGISTERED) return;
+            CMD_REGISTERED = true;
+        }
+        try {
+            BroadcastReceiver r = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    try {
+                        String cmd = intent == null ? null : intent.getStringExtra("cmd");
+                        if ("redeem".equals(cmd)) {
+                            if (JOB_RUNNING) {
+                                reply(false, "{\"ok\":false,\"busy\":true}");
+                                return;
+                            }
+                            JOB_RUNNING = true;
+                            Thread t = new Thread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    try {
+                                        dailyJob(ctx);
+                                    } finally {
+                                        JOB_RUNNING = false;
+                                    }
+                                }
+                            }, "JishangDailyManual");
+                            t.setDaemon(true);
+                            t.start();
+                            reply(true, "{\"ok\":true}");
+                            return;
+                        }
+                        reply(true, statusJson(ctx));
+                    } catch (Throwable t) {
+                        XposedBridge.log(TAG + " cmd failed: " + t);
+                    }
+                }
+
+                private void reply(boolean ok, String data) {
+                    try {
+                        setResultCode(ok ? Activity.RESULT_OK : Activity.RESULT_CANCELED);
+                        setResultData(data);
+                    } catch (Throwable ignored) {
+                        // 非有序广播时不能回传结果：忽略
+                    }
+                }
+            };
+            IntentFilter f = new IntentFilter(CMD_ACTION);
+            if (Build.VERSION.SDK_INT >= 33) {
+                ctx.registerReceiver(r, f, Context.RECEIVER_EXPORTED);
+            } else {
+                ctx.registerReceiver(r, f);
+            }
+            XposedBridge.log(TAG + ": cmd receiver registered");
+        } catch (Throwable t) {
+            CMD_REGISTERED = false;
+            XposedBridge.log(TAG + ": cmd receiver fail: " + t);
+        }
+    }
+
+    /** 当日状态 JSON（给 GUI 广播回传用；不含任何会话头原文）。 */
+    private static String statusJson(Context ctx) {
+        try {
+            String day = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+            Map<String, String[]> m = new HashMap<>();
+            for (String line : stateLines(ctx, day)) {
+                String[] p = line.split("\t", -1);
+                if (p.length >= 2) m.put(p[0], p);
+            }
+            int success = 0, already = 0, blocked = 0, invalid = 0, busy = 0, empty = 0, unknown = 0, pending = 0;
+            JSONArray arr = new JSONArray();
+            for (String code : CODES) {
+                String[] p = m.get(code);
+                String st = p != null ? p[1] : "PENDING";
+                if (ST_SUCCESS.equals(st)) success++;
+                else if (ST_ALREADY.equals(st)) already++;
+                else if (ST_BLOCKED.equals(st)) blocked++;
+                else if (ST_INVALID.equals(st)) invalid++;
+                else if (ST_BUSY.equals(st)) busy++;
+                else if (ST_EMPTY.equals(st)) empty++;
+                else if (ST_UNKNOWN.equals(st)) unknown++;
+                else { st = "PENDING"; pending++; }
+                JSONObject e = new JSONObject();
+                e.put("code", code);
+                e.put("state", st);
+                e.put("prize", p != null && p.length > 2 ? p[2] : "");
+                e.put("desc", p != null && p.length > 3 ? p[3] : "");
+                arr.put(e);
+            }
+            JSONObject o = new JSONObject();
+            o.put("day", day);
+            o.put("total", CODES.length);
+            o.put("success", success);
+            o.put("already", already);
+            o.put("blocked", blocked);
+            o.put("invalid", invalid);
+            o.put("busy", busy);
+            o.put("empty", empty);
+            o.put("unknown", unknown);
+            o.put("pending", pending);
+            o.put("running", JOB_RUNNING);
+            o.put("ready", sessionReady());
+            o.put("lastNotify", LAST_NOTIFY);
+            o.put("codes", arr);
+            return o.toString();
+        } catch (Throwable t) {
+            return "{\"error\":\"" + escapeJson(String.valueOf(t)) + "\"}";
         }
     }
 
